@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python *)",
+      "Bash(pip list *)",
+      "Bash(pip install *)",
+      "PowerShell(python scripts/run_robust_ensemble.py)"
+    ]
+  }
+}
