@@ -1,119 +1,112 @@
-# HLD — High-Level Design
+# HLD — Domain Features v2
 
-**Domain Features v2**
-Module: *planned* `scripts/domain_features_v2.py`
-Status: 🔲 Not started
+**High-Level Design**
+Module: `5.2-domain-features-v2` · Code: `scripts/phase5_experiments.py`
 
 ---
 
 ## The big picture
 
-Take the raw keystroke CSVs (same source Phase 2 uses) and run **five extra
-extractor passes** on top of the Phase-2 features. Each pass adds one category
-of PD-specific signal that the current pipeline misses. Then merge everything
-onto the existing enhanced CSVs so downstream evaluators can compare v1 vs v2
-apples-to-apples.
+A **High-Level Design** is the map, not the street directions: it shows the main
+pieces and how data flows between them, without the line-by-line detail (that
+lives in `DLD.md`).
+
+The job of this module is simple to describe: take the raw typing recordings,
+squeeze 15 new numbers out of each one, glue those numbers onto the feature table
+we already had, and then run a fair contest — model *with* the new numbers versus
+model *without* them — to see which wins.
 
 ---
 
-## The assembly line (ASCII diagram)
+## Data flow
 
 ```
-        raw MIT keystrokes (CS1PD + CS2PD)
-                        │
-                        ▼
-              ┌──────────────────────┐
-              │  LOAD raw            │   keep backspaces this time!
-              │  (modified nq loader) │   so error features can be computed
-              └──────────────────────┘
-                        │
-      ┌─────────┬───────┼───────┬──────────┐
-      ▼         ▼       ▼       ▼          ▼
- ┌────────┐┌────────┐┌───────┐┌────────┐ ┌─────────┐
- │TEMPORAL││DIGRAPH ││ERROR  ││ PAUSE  │ │NONLINEAR│
- │trends  ││/ hand  ││backspa││EXTENDED│ │DFA MSE  │
- │slopes  ││transit-││ce rate││bursts  │ │PermEn   │
- │DFA MSE ││ions    ││        ││         │ │Poincaré │
- └────────┘└────────┘└───────┘└────────┘ └─────────┘
-      │         │        │       │           │
-      └─────────┴────────┼───────┴───────────┘
-                         ▼
-              ┌────────────────────────┐
-              │  MERGE onto existing   │
-              │  enhanced CSVs         │
-              └────────────────────────┘
-                         │
-                         ▼
-              ┌────────────────────────┐
-              │  BETWEEN-SESSION       │
-              │  variability (per pID) │
-              └────────────────────────┘
-                         │
-                         ▼
-        data/processed/cs1_features_v2.csv
-        data/processed/cs2_features_v2.csv
+                 ┌───────────────────────────────────────────────┐
+                 │  RAW keystroke files (one CSV per session)     │
+                 │  data/neuroQWERTY.../MIT-CS1PD, MIT-CS2PD      │
+                 │  columns: key, hold-time, ..., press-time      │
+                 └───────────────────────────────────────────────┘
+                        │                              │
+        (keeps backspaces)                    (normal filtered read
+         _raw_rows()                           via nqDataLoader)
+                        │                              │
+                        ▼                              ▼
+       ┌──────────────────────────┐      ┌──────────────────────────────┐
+       │ backspace_features()      │      │ temporal_nonlinear_features() │
+       │  4 error-correction nums  │      │  11 trend/rhythm/pause nums   │
+       │  • backspace_rate         │      │  • hold_slope, third ratios   │
+       │  • correction/resume lat. │      │  • perm_entropy, rmssd, SD1/2 │
+       │  • burst count            │      │  • pause fractions 1/2/3 s    │
+       └──────────────────────────┘      └──────────────────────────────┘
+                        │                              │
+                        └──────────────┬───────────────┘
+                                       ▼
+                         ┌──────────────────────────┐
+                         │      extract_v2()         │
+                         │  15 v2 features for ONE   │
+                         │  session (one file)       │
+                         └──────────────────────────┘
+                                       │
+                                       ▼
+                         ┌──────────────────────────┐
+                         │     build_v2_tables()     │
+                         │  loop over all files,     │
+                         │  MERGE onto the existing  │
+                         │  ENHANCED feature CSVs    │
+                         │  (by filename)            │
+                         └──────────────────────────┘
+                                       │
+                                       ▼
+                         ┌──────────────────────────┐
+                         │  aggregate to ONE row     │
+                         │  per SUBJECT (mean)       │
+                         │  → 85 subjects            │
+                         └──────────────────────────┘
+                                       │
+                                       ▼
+          ┌───────────────────────────────────────────────────────┐
+          │            PER-GROUP ABLATION (the fair contest)        │
+          │  15-seed repeated grouped cross-validation, plain LR    │
+          │                                                         │
+          │   baseline (enhanced only) ............ 0.854           │
+          │   + backspace group ................... 0.842  🔻       │
+          │   + temporal-trend group .............. 0.830  🔻       │
+          │   + nonlinear group ................... 0.847  🔻       │
+          │   + ALL v2 features ................... 0.797  🔻🔻      │
+          └───────────────────────────────────────────────────────┘
+                                       │
+                                       ▼
+                    VERDICT: reject v2 features at N = 85
 ```
 
 ---
 
-## The five feature-family passes
+## Why the design looks like this
 
-### 1. Within-session temporal trends
-For each session, compute over the ordered hold-time and flight-time series:
-- linear slope of the series vs its index
-- first-third vs last-third mean and std ratios
-- rolling-window CV (windows of 30, 60, 120 keys) → mean, std, slope of CV
-
-**PD signal:** progressive slowing and rising variability within a session is
-the phenotypic signature of bradykinesia.
-
-### 2. Long-range dependence & complexity
-- **DFA α** on hold and flight (long-range correlation exponent)
-- **Multiscale SampEn** at scales 1–5 (complements the existing single-scale)
-- **Permutation entropy** (order 3, delay 1) — robust to noise, cheap
-- **Lag-1 autocorrelation** on hold and flight
-
-**PD signal:** PD keystroke series show altered scaling exponents and reduced
-multiscale complexity relative to healthy controls.
-
-### 3. Digraph / hand-transition timing
-Bucket every consecutive key pair by transition type and compute mean & CV of
-press-to-press latency per bucket:
-- `same_hand_same_finger` (highest bradykinesia sensitivity)
-- `same_hand_diff_finger`
-- `cross_hand`
-- plus overall latency mean / CV
-
-**Why buckets, not raw bigrams:** at N = 85 subjects, per-bigram features
-overfit. Hand-transition buckets are the compact form.
-
-### 4. Backspace / error features
-Extract from the raw stream **before** `FLT_NO_BACK` filtering:
-- `backspace_rate` = backspaces / total keys
-- `mean_correction_latency` = time from erroneous key to backspace
-- `mean_resume_latency` = time from backspace to next content key
-- `backspace_burst_count` = runs of ≥ 2 consecutive backspaces
-
-**PD signal:** documented elevated error rates and correction dynamics in PD
-typing (Adams 2017, Iakovakis 2018).
-
-### 5. Extended pause + burst structure
-- Fractions of flight > 1 s, > 2 s, > 3 s (beyond the existing 0.5 s threshold)
-- Typing bursts (segments between long pauses): count, mean length, duration,
-  length CV.
-
-### 6. Between-session variability (post-merge step)
-For every subject with ≥ 2 sessions (CS1 has many), compute the std of key
-features across their sessions and merge as a **subject-level attribute**
-broadcast to each of their session rows. Single-session subjects get the cohort
-median. Also add a boolean `has_repeat_session` flag.
+- **Two separate readers.** The normal data loader *deletes* backspaces before you
+  ever see them (a filter called `FLT_NO_BACK`). Backspaces are exactly what the
+  error-correction features need, so `backspace_features()` re-reads the raw file
+  with its own parser that *keeps* them. Everything else uses the normal filtered
+  read.
+- **Merge, never overwrite.** We attach the new columns onto the existing enhanced
+  table instead of building a fresh one, so the "before" and "after" tables differ
+  by *exactly* the 15 new columns — nothing else. That is what makes the contest
+  fair.
+- **Aggregate to one row per person.** We test at the *subject* level (85 people),
+  not the *session* level, because the medical question is "does this person have
+  PD?", and because testing per-session would let the same person leak into both
+  the study material and the exam (cheating).
+- **Add one group at a time.** Testing each feature family on its own (an
+  *ablation*) tells us *which* idea helped or hurt, instead of just "the bundle."
 
 ---
 
-## Inputs and outputs
+## Interfaces to the rest of the project
 
-| | |
-|---|---|
-| **Input** | Raw MIT keystrokes in `data/neuroQWERTY(...)/MIT-CS1PD/…` and `MIT-CS2PD/…` plus the existing Phase-2 enhanced CSVs |
-| **Output** | `data/processed/cs1_features_v2.csv`, `cs2_features_v2.csv` — Phase-2 columns **+** ~20–25 new columns |
-| **Run with** | `python3 scripts/domain_features_v2.py` (planned) |
+- **Reads:** raw CSVs under `data/neuroQWERTY(...)`; the enhanced tables
+  `data/processed/cs1_enhanced_features.csv` and `cs2_enhanced_features.csv`
+  (produced by Phase 2.1).
+- **Reuses:** the evaluation machinery from Phase 5.1 (repeated grouped CV,
+  bootstrap CI) that lives in the same `scripts/phase5_experiments.py`.
+- **Writes:** nothing to the production pipeline. The verdict was negative, so the
+  only output is knowledge (printed to the console and recorded in these docs).

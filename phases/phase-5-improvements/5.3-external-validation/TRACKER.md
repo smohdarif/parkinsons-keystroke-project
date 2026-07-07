@@ -1,37 +1,52 @@
-# TRACKER — External Validation
+# TRACKER — External Validation (Tappy zero-shot)
 
-Status key: ✅ Done · ⚠️ Partial / needs attention · 🔲 Planned
+Status key: ✅ Done · ⚠️ Finding (works, but the result is a limitation) · 🔲 Planned
 
 ## Status
 
 | Item | Status | Notes |
 |---|---|---|
-| Tappy user-metadata loader | 🔲 | user_id → label, sex, age band, hand affected |
-| Tappy session loader | 🔲 | Reconstruct press_times from cumulative latency |
-| Tappy feature parity (v2 features where semantically valid) | 🔲 | Mask + `feature_available` column for missing ones |
-| MIT training-median imputation for Tappy missing cols | 🔲 | Never use Tappy statistics |
-| Fit Module-5.1 best pipeline on 100% MIT | 🔲 | Includes isotonic calibration |
-| Zero-shot Tappy evaluation | 🔲 | AUC, sens@90-spec, PPV, NPV, Brier |
-| AUC-drop reporting vs MIT internal CV | 🔲 | Central number of the module |
-| Ablation without imputed columns | 🔲 | Sanity check on imputation impact |
-| `base_features.py` — reproduce base 16 features | 🔲 | Fills the reproducibility gap |
-| Diff regenerated CSVs against checked-in ones | 🔲 | Document any drift |
-| Move invalid scripts to `scripts/legacy/` | 🔲 | + `README.md` explaining each |
-| Update `run_baselines.py` threshold sweep to LR | 🔲 | Small in-place fix |
-| Update `phases/CLAUDE.md` with base-features step | 🔲 | Canonical run order |
-| Runnable test script | 🔲 | `test-scripts/test_external.py` |
+| Read Tappy labels (`load_tappy_labels`) | ✅ Done | Parses `Parkinsons: True/False` from `User_*.txt`. |
+| Read Tappy taps (`load_tappy_user_data`) | ✅ Done | Parses tab-separated files; drops malformed / out-of-range rows. |
+| 11 scale-invariant transfer features | ✅ Done | Only shape features — absolute timings excluded (desktop ≠ phone). |
+| `sample_entropy` with `cap=500` | ✅ Done | O(n²) algorithm; some users >100k taps, so subsample to 500. |
+| Build MIT subject table | ✅ Done | 85 subjects (42 PD, 43 healthy). |
+| Build Tappy subject table | ✅ Done | 198 subjects with ≥50 taps + label (148 PD, 50 healthy — ~75% PD, imbalanced). |
+| Reference within-MIT 5-fold AUC | ✅ Done | **0.788** — the 11 features carry signal on desktop. |
+| Reference within-Tappy 5-fold AUC | ✅ Done | **0.484** ≈ random — signal barely exists on phones. |
+| Zero-shot train-MIT / test-Tappy AUC | ⚠️ Finding | **0.606** — below the review's 0.70 "major result" bar. |
+| Fast standalone test (`test-scripts/test_tappy.py`) | ✅ Done | Plain asserts; does NOT parse the 849 files. |
 
-## Success criteria
+## The finding (headline)
 
-- **Zero-shot Tappy AUC ≥ 0.70** (subject level).
-- **AUC drop from MIT internal CV ≤ 0.20**.
-- `scripts/base_features.py` reproduces `cs1_features.csv` /
-  `cs2_features.csv` — either byte-for-byte, or with every difference
-  documented and justified in this TRACKER.
-- No invalid script remains inside `scripts/` (all moved to
-  `scripts/legacy/`).
+⚠️ **The MIT-trained model does NOT transfer zero-shot to the Tappy mobile
+dataset.** Zero-shot AUC = **0.606** (weak). Read together with the within-Tappy
+AUC of **0.484** (≈ random), this shows the failure is **not** mere calibration —
+the desktop hold-time signals the model relies on barely exist in mobile
+thumb-tapping. The Parkinson's keystroke signature is **modality-specific**.
+
+Honest headline:
+> Works **within** MIT desktop data (~0.85 AUC), but does **not** transfer
+> zero-shot to mobile Tappy data (~0.61 AUC).
+
+Important context: a published paper (**Adams 2017**) *did* get high accuracy on
+Tappy — using **Tappy-native** digraph features, not transferred desktop ones. So
+keystroke dynamics **do** work on mobile; our *specific desktop features* just do
+not carry over.
+
+## Caveats (all point the same way — they make transfer harder / less certain)
+
+- Tappy labels are **self-reported** (a noisy answer key).
+- Tappy is **imbalanced** (~75% PD).
+- Only **scale-invariant** features were used (absolute timings excluded on
+  purpose).
+- Adams 2017 used **Tappy-native** features, which is why they succeeded where
+  transferred features do not.
 
 ## Changelog
 
-- **2026-07-07** — Module scaffolded (PRD / HLD / DLD / TRACKER) alongside
-  `expert-review.md`. No code yet.
+- **2026-07-07** — Ran `scripts/tappy_external_validation.py`. Recorded results:
+  MIT 85 subjects (42/43), Tappy 198 subjects (148/50), within-MIT AUC 0.788,
+  within-Tappy AUC 0.484, zero-shot AUC 0.606. Verdict: does not transfer.
+- **2026-07-07** — Wrote full module docs (PRD, HLD, DLD, learning, test-cases,
+  CLAUDE) and fast standalone test `test-scripts/test_tappy.py`.

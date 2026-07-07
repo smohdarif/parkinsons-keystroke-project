@@ -1,110 +1,104 @@
-# HLD — High-Level Design
+# HLD — High-Level Design (External Validation)
 
-**External Validation**
-Modules: *planned* `scripts/external_validation_tappy.py`,
-                   `scripts/base_features.py`
-Status: 🔲 Not started
+The big-picture map of how the Tappy zero-shot test works. For the exact
+functions, see `DLD.md`. For every term in plain English, see `learning.md`.
 
 ---
 
-## The big picture
+## The idea in one picture
 
-Prove the model transfers to a completely different device and cohort. The
-"training universe" is MIT neuroQWERTY (physical keyboard, N = 85 subjects);
-the "external universe" is Tappy (mobile touch, N ≈ 200+ subjects). We train
-on all of MIT with the best pipeline from Module 5.1, then evaluate zero-shot
-on Tappy.
-
-Two smaller tracks run alongside as reproducibility hygiene:
-
-- Extract the missing generator for the base feature CSVs.
-- Move invalid scripts out of the main `scripts/` folder.
-
----
-
-## The assembly line (ASCII diagram)
+We build **two comparable tables** — one from MIT desktop typing, one from Tappy
+phone typing — using the *same* 11 shape-based measurements. Then we train only
+on MIT and test cold on Tappy.
 
 ```
-   ┌──────────────────────────────┐        ┌──────────────────────────┐
-   │ MIT neuroQWERTY (v2 feats)   │        │ Tappy raw files          │
-   │ 85 subjects, GroupKFold      │        │ ~200 subjects, mobile    │
-   └──────────────────────────────┘        └──────────────────────────┘
-                  │                                       │
-                  ▼                                       ▼
-   ┌──────────────────────────────┐        ┌──────────────────────────┐
-   │  TRAIN best model            │        │  TAPPY loader            │
-   │  (from Module 5.1)           │        │  keys / hold / press /   │
-   │  on 100% MIT subjects        │        │  release + PD label      │
-   │  + calibration               │        └──────────────────────────┘
-   └──────────────────────────────┘                       │
-                  │                                       ▼
-                  │                          ┌──────────────────────────┐
-                  │                          │  FEATURE parity          │
-                  │                          │  (v2 features where      │
-                  │                          │  possible, mask+impute   │
-                  │                          │  the rest with MIT       │
-                  │                          │  training medians)       │
-                  │                          └──────────────────────────┘
-                  │                                       │
-                  └───────────────────┬───────────────────┘
-                                      ▼
-                        ┌────────────────────────┐
-                        │  ZERO-SHOT PREDICT     │
-                        │  subject-level agg.    │
-                        └────────────────────────┘
-                                      │
-                                      ▼
-                        ┌────────────────────────┐
-                        │  metrics + AUC drop    │
-                        │  vs MIT internal       │
-                        └────────────────────────┘
-                                      │
-                                      ▼
-              results/metrics/external_validation_tappy.csv
-
-
-   ┌──────────────────────────────┐        ┌──────────────────────────┐
-   │  base_features.py (new)      │        │  legacy scripts move     │
-   │  → cs1_features.csv          │        │  build_master_dataset,   │
-   │  → cs2_features.csv          │        │  run_80_20_split, etc.   │
-   │  documents each feature      │        │  → scripts/legacy/ +     │
-   │                              │        │  README explaining why   │
-   └──────────────────────────────┘        └──────────────────────────┘
+   MIT desktop data                         TAPPY phone data
+   (already processed into                  (raw downloaded files:
+    enhanced feature CSVs)                    User_*.txt + tab-separated taps)
+          |                                          |
+          |  build_mit_table()                       |  load_tappy_labels()
+          |  (group by subject,                      |  load_tappy_user_data()
+          |   average the 11 features)               |  (parse taps per user)
+          v                                          v
+   +---------------------+                   +---------------------+
+   | MIT subject table   |                   | Tappy subject table |
+   | 85 rows             |                   | 198 rows            |
+   | 11 shape features   |  <-- SAME 11 -->  | 11 shape features   |
+   | + label (PD/HC)     |     features      | + label (PD/HC)     |
+   +---------------------+                   +---------------------+
+          |                                          |
+          |  (reference check)                       |  (reference check)
+          |  within_cv_auc(mit) = 0.788              |  within_cv_auc(tappy) = 0.484
+          |                                          |
+          |                TRAIN on ALL 85 MIT       |
+          +-----------------------+------------------+
+                                  |
+                                  v
+                 +-------------------------------------+
+                 | StandardScaler + LogisticRegression |   <- the model
+                 | fit on 100% of MIT (no Tappy seen)  |
+                 +-------------------------------------+
+                                  |
+                                  |  predict Tappy subjects ZERO-SHOT
+                                  v
+                 +-------------------------------------+
+                 |  Zero-shot Tappy AUC = 0.606        |   <- THE MAIN RESULT
+                 |  (review bar for "major" = 0.70)    |
+                 +-------------------------------------+
 ```
 
 ---
 
-## The three big ideas on the line
+## The pieces
 
-### 1. Zero-shot, not fine-tuned
-The whole point of external validation is that Tappy is untouched during
-training. Anything else (transfer learning, domain adaptation, joint training)
-is a valid follow-up but not "external validation."
-
-### 2. Feature parity via masking + MIT-median imputation
-Tappy anonymises key identity (only `hand ∈ {L, R}` is preserved), so
-finger-level features (`same_hand_same_finger`) are unavailable on Tappy. The
-right move is to compute what you can, mask what you cannot, and impute the
-missing columns with the **MIT training median** — never Tappy's own median
-(that would leak Tappy statistics into the "trained" pipeline). Report AUC
-both with and without imputed features to see how much they were carrying.
-
-### 3. Base-feature reproducibility
-Today's `cs1_features.csv` / `cs2_features.csv` are checked into the repo but
-have no generator. Someone re-running the project from scratch is stuck.
-Producing `scripts/base_features.py` closes the loop and makes the whole
-pipeline fully reproducible from raw data.
+| Piece | Function | What it does |
+|---|---|---|
+| Tappy labels | `load_tappy_labels()` | Reads `Parkinsons: True/False` from each `User_*.txt`. |
+| Tappy taps | `load_tappy_user_data()` | Parses the tab-separated tap files into per-user hold / hand / flight lists. |
+| Feature math | `compute_features()` + `sample_entropy()` | Turns raw tap lists into the 11 shape-based numbers. |
+| Tappy table | `build_tappy_table()` | Joins labels + features into one row per qualifying subject. |
+| MIT table | `build_mit_table()` | Averages the same 11 features per MIT subject from the enhanced CSVs. |
+| Reference score | `within_cv_auc()` | 5-fold cross-validation AUC *inside* one dataset. |
+| Main run | `__main__` block | Trains on all MIT, predicts Tappy, prints AUC + verdict. |
 
 ---
 
-## Inputs and outputs
+## The 11 shape-based ("scale-invariant") features
 
-| | |
-|---|---|
-| **Input (MIT)** | `data/processed/cs1_features_v2.csv`, `cs2_features_v2.csv` from Module 5.2 |
-| **Input (Tappy)** | `data/tappy(...)/archive (1)/Archived-Data/Tappy Data/*.txt` and user metadata files |
-| **Output (features)** | `data/processed/tappy_features_v2.csv` |
-| **Output (metrics)** | `results/metrics/external_validation_tappy.csv` |
-| **Output (repro)** | `scripts/base_features.py`; regenerated `cs1_features.csv`, `cs2_features.csv` |
-| **Output (hygiene)** | `scripts/legacy/` with the invalid scripts and a `README.md` |
-| **Run with** | `python3 scripts/base_features.py`; `python3 scripts/external_validation_tappy.py` |
+These are the *only* features used, because they describe the **shape** of the
+typing rhythm, not its raw size in milliseconds — so they survive the jump from
+desktop to phone (see `learning.md` for why):
+
+```
+cv_hold              cv_flight            hold_skew
+hold_kurt            hold_entropy         sample_entropy_hold
+hold_mean_asymmetry  hold_std_asymmetry   left_hold_cv
+right_hold_cv        pause_ratio
+```
+
+---
+
+## Why train on ALL of MIT (not a slice)?
+
+For the *external* test we are not measuring MIT anymore — Tappy is the test set.
+So we hand the model **every** MIT subject to learn from, giving it the best
+possible chance, then judge it only on Tappy.
+
+## Why report the two within-dataset AUCs too?
+
+They tell us *where* a failure comes from:
+
+- **Within-MIT = 0.788** — the 11 features *do* separate PD from healthy on
+  desktop data. So the features themselves are not useless.
+- **Within-Tappy = 0.484** — even a model *trained on Tappy itself* can barely
+  tell the groups apart (0.5 = random). This is the key diagnostic: the failure
+  is **not** just a desktop-vs-phone calibration mismatch. The signal the MIT
+  model relies on **barely exists** in phone thumb-tapping. The Parkinson's
+  typing signature is **modality-specific**.
+
+---
+
+## Headline
+
+> Works **within** MIT desktop data (~0.85 AUC), but does **not** transfer
+> zero-shot to mobile Tappy data (~0.61 AUC).

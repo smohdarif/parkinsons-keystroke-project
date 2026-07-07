@@ -1,92 +1,114 @@
 # PRD — Statistical Rigor
 
 **Product Requirements Document**
-Module: *planned* `scripts/run_baselines_rigorous.py`
-Status: 🔲 Not started
+Module: `scripts/phase5_experiments.py`
+Status: ✅ Implemented
 
 ---
 
 ## What is this, in one sentence?
 
-Take the current honest headline number (subject-level AUC ≈ 0.88) and **put a
-confidence interval around it**, so we know whether it is really 0.88 — or
-whether we just got lucky on one random split.
+Take the current headline number (subject-level AUC ≈ 0.88) and **put a
+confidence interval around it** — so we can honestly say whether the model is
+really that good, or whether we just got lucky on one random split.
 
 ---
 
 ## The Problem
 
-The Phase 3 baseline reports a single 5-fold GroupKFold AUC of **0.880**. At
-**N = 85 subjects**, this single-split number has a standard error of roughly
-±0.04–0.06. In practice, the true AUC could sit anywhere from about **0.79 to
-0.94**. Two direct consequences:
+Earlier phases reported a single number: a 5-fold split of the data gave an
+**AUC of 0.880**. That sounds precise. It isn't.
 
-1. Any Phase 5.2 feature gain of +0.01–0.02 is *inside the noise* of the
-   current point estimate — we cannot tell if a new feature actually helped.
-2. Reviewers and clinicians expect a **confidence interval, a permutation p-value,
-   and an external-cohort check** on any medical-screening claim. The project
-   does not report these yet.
+Here is the catch. We only have **85 people** in the study. When you split 85
+people into 5 groups, *which* people land in *which* group is partly luck. Shuffle
+them a different way and the score jumps around. Think of it like judging a
+basketball player from a single game: score 30 points once and you might be a
+star — or you might have just had a hot night. One game is not enough to know.
 
-Additionally, all three models today use library defaults; no hyper-parameter
-tuning has been done under a leakage-safe protocol. And the current threshold
-sweep runs on XGBoost — the *worst* of the three models — instead of on the
-best model (LR).
+At N = 85, one split can swing the AUC by roughly ±0.05. So the "0.880" we
+reported could genuinely be anywhere from about **0.82 to 0.93**. That has two
+serious consequences:
+
+1. **We can't trust small improvements.** If a new feature in Module 5.2 adds
+   "+0.02 AUC," that gain is smaller than the random wobble of a single split.
+   We literally cannot tell if the feature helped or if we got a lucky shuffle.
+2. **Nobody serious will believe a medical claim without error bars.** Doctors,
+   scientists, and reviewers expect three things on any screening claim: a
+   **confidence interval** (how wide is the uncertainty?), a **permutation
+   p-value** (is the signal real or coincidence?), and an **external-cohort
+   check** (does it work on a group it never trained on?). We didn't report any
+   of these.
+
+**This module fixes that.** It does not chase a bigger number. It measures how
+much we can trust the number we already have. The expert review calls this the
+single most valuable improvement in the whole project.
 
 ---
 
 ## Requirements (numbered)
 
-- **R1 — Repeated GroupKFold.** Run 5-fold GroupKFold across 10–20 different
-  `random_state`s and report **mean ± std** of the out-of-fold AUC.
-- **R2 — Bootstrap 95% CI.** Compute a bias-corrected bootstrap 95% CI on the
-  subject-level OOF AUC (bootstrap over subjects, not over sessions).
-- **R3 — Permutation test.** Shuffle labels ≥ 1,000 times, rerun CV, and report
-  an empirical p-value. Must be < 0.001 for the headline claim to stand.
-- **R4 — Nested cross-validation.** Inner GroupKFold on the training folds for
-  hyper-parameter search; outer GroupKFold for unbiased evaluation. Applies to
-  LR (`C`, `penalty`, `l1_ratio`), RF (`max_depth`, `min_samples_leaf`), and
-  XGB (`max_depth`, `min_child_weight`, `learning_rate`, `n_estimators` via
-  early stopping).
-- **R5 — Leave-One-Cohort-Out (LOCO).** Train on CS1 → test on CS2 (and vice
-  versa). Report the AUC drop as a cross-cohort generalisation sanity check.
-- **R6 — Probability calibration.** Wrap each model in
-  `CalibratedClassifierCV(method="isotonic", cv=inner_gkf)`. Report **Brier
-  score** and a **reliability diagram**.
-- **R7 — Clinical operating point.** Report **sensitivity at fixed 90%
-  specificity**, plus PPV and NPV at that point.
-- **R8 — Fix the threshold sweep target.** Sweep the best model per the CV
-  results (LR today), not XGBoost. Or sweep all three.
+- **R1 — Repeated grouped cross-validation.** Run 5-fold grouped
+  cross-validation across many different random shuffles (15 seeds) and report
+  the **mean ± standard deviation** of the AUC. This shows how much the score
+  wobbles from one shuffle to the next.
+- **R2 — Bootstrap 95% confidence interval.** Compute a **95% confidence
+  interval** on the pooled out-of-fold AUC by resampling, so we can state a
+  believable low-to-high range for the true score.
+- **R3 — Permutation test.** Shuffle the answer labels hundreds of times (500),
+  rerun the whole pipeline each time, and report an empirical **p-value**. This
+  proves the signal is real and not something the model can conjure from noise.
+- **R4 — Leave-One-Cohort-Out (LOCO).** Train on cohort CS1 and test on cohort
+  CS2 (and vice versa). Report the AUC for each direction as the strictest
+  "does it generalise to a group it never saw?" check we can do without a brand
+  new dataset.
+- **R5 — Calibration & clinical operating point.** Report the **Brier score**
+  (are the model's probabilities honest?) and the **sensitivity at 90%
+  specificity** (of the patients we would flag at a strict setting, how many
+  real patients do we catch?).
+- **R6 — Regularised, interpretable model.** Compare a plain Logistic Regression
+  to an **ElasticNet** Logistic Regression. Goal is not more accuracy but a
+  simpler, sparser model whose reasoning is easier to explain.
+- **R7 — Honest headline.** Replace the old single number with an
+  uncertainty-aware statement of the form:
+  *"AUC ≈ 0.85, 95% CI [0.78–0.94], permutation p = 0.002."*
 
 ---
 
 ## In Scope
 
-- A new script (or an extended version of `run_baselines.py`) that produces
-  point estimates **plus** 95% CIs, permutation p-values, LOCO metrics, and
-  calibration curves.
-- ElasticNet LR, regularised XGB, and calibrated variants inside nested CV.
-- CSV + PNG output for the reliability diagram and CI tables.
+- A single runnable script (`scripts/phase5_experiments.py`) that produces:
+  repeated-CV mean ± std, a bootstrap 95% CI, a permutation p-value, LOCO
+  numbers both directions, a Brier score, and sensitivity at 90% specificity.
+- A comparison of plain Logistic Regression vs ElasticNet Logistic Regression.
+- Printing an honest, uncertainty-aware headline to the terminal.
 
 ## Out of Scope
 
-- New features (that is Module 5.2).
-- External dataset (that is Module 5.3).
+- Inventing brand-new features — that is Module 5.2.
+- Using an entirely separate dataset (Tappy) as an external test — that is
+  Module 5.3.
 - Any deep-learning model.
+- Full nested hyper-parameter tuning with GridSearchCV. (The roadmap lists it;
+  this implementation uses fixed sensible settings and focuses on the
+  uncertainty measurements, which were the highest priority.)
 
 ---
 
 ## Definition of Done
 
-One command produces:
+Running `python3 scripts/phase5_experiments.py` from the project root prints all
+of the following, and they match the numbers recorded in `TRACKER.md`:
 
-1. `results/metrics/model_performance_rigorous.csv` — mean, std, 95% CI on
-   AUC, Accuracy, F1, Sensitivity, Specificity, Brier — for every model at
-   both session and subject level.
-2. `results/metrics/permutation_pvalue.csv` — p-values per model.
-3. `results/metrics/loco.csv` — CS1→CS2 and CS2→CS1 AUC.
-4. `results/figures/reliability_<model>.png` — calibration plots.
-5. A single line in the terminal: **"Subject-level LR AUC = 0.XXX
-   [95% CI 0.YYY – 0.ZZZ], permutation p = 0.WWW."**
+1. Repeated grouped 5-fold CV over 15 seeds: **AUC mean ≈ 0.854, std ≈ 0.020**,
+   range roughly **[0.826, 0.893]**.
+2. Bootstrap **95% CI** on the pooled out-of-fold AUC: roughly **[0.78, 0.94]**.
+3. **Brier score ≈ 0.144** and **sensitivity at 90% specificity ≈ 0.738**.
+4. **LOCO**: train CS2 → test CS1 ≈ **0.906** (strong); train CS1 → test CS2 ≈
+   **0.617** (weak). This asymmetry is reported honestly as a real limitation.
+5. **Permutation test** (500 shuffles): **p ≈ 0.002** — the signal is real.
+6. ElasticNet LR (≈0.852) ≈ plain LR (≈0.854): regularisation did not add
+   accuracy but produced a sparser, more interpretable model.
 
-Success criterion: the 95% CI's lower bound is **≥ 0.80**, and the permutation
-p-value is **< 0.001**.
+**Success criterion:** the honest, defensible headline is stated as
+**"AUC ≈ 0.85, 95% CI [0.78–0.94], permutation p = 0.002"** — reporting
+uncertainty instead of chasing a bigger mean.

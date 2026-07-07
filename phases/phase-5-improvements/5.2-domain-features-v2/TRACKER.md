@@ -1,38 +1,59 @@
 # TRACKER — Domain Features v2
 
-Status key: ✅ Done · ⚠️ Partial / needs attention · 🔲 Planned
+Status key: ✅ Done · ⚠️ Tried but rejected · 🔲 Planned
+
+> **Headline:** the v2 features were fully **implemented and measured**, and then
+> **deliberately not adopted** — they *reduce* accuracy at our current dataset
+> size (N = 85 subjects). This is a documented negative result, not unfinished
+> work.
+
+---
 
 ## Status
 
 | Item | Status | Notes |
 |---|---|---|
-| Modified raw loader that keeps backspaces | 🔲 | `FLT_NO_MOUSE | FLT_NO_LONG_META` only |
-| Temporal-trend features (slope, first/last-third, rolling CV) | 🔲 | 8–10 new columns |
-| DFA α on hold and flight | 🔲 | Depends on `nolds` (add to requirements) |
-| Multiscale SampEn (scales 1–5) | 🔲 | Coarse-grain + SampEn |
-| Permutation entropy (order 3, delay 1) | 🔲 | 1 column |
-| Poincaré SD1 / SD2 / ratio on hold | 🔲 | 3 columns |
-| RMSSD on hold | 🔲 | 1 column |
-| Lag-1 autocorrelation of hold and flight | 🔲 | 2 columns |
-| Hand-transition bucket latencies (mean + CV) | 🔲 | 6–8 columns |
-| Backspace / error features (extracted before filtering) | 🔲 | 4 columns |
-| Extended pause thresholds (1 s / 2 s / 3 s) | 🔲 | 3 columns |
-| Burst statistics (count, length, duration, CV) | 🔲 | 4 columns |
-| Between-session variability (per pID) | 🔲 | Broadcast; impute for singletons |
-| Merge cleanly onto Phase-2 CSVs | 🔲 | Preserve every existing column |
-| Unit tests (shape, no-NaN, monotonicity) | 🔲 | `test-scripts/test_features_v2.py` |
-| Add `nolds` (or equivalent) to project deps | 🔲 | `pip install nolds` |
-| Downstream re-evaluation on `cs*_features_v2.csv` | 🔲 | Run Module 5.1 on v2 tables |
+| Confirm backspaces exist in raw data | ✅ Done | 4,064 backspaces across 103 of 116 files — feature is computable. |
+| `_raw_rows()` raw reader (keeps backspaces) | ✅ Done | Bypasses the `FLT_NO_BACK` filter. |
+| `backspace_features()` (4 features) | ✅ Done | rate, correction latency, resume latency, burst count. |
+| `permutation_entropy()` | ✅ Done | Order 3, delay 1; normalised to [0, 1]. |
+| `temporal_nonlinear_features()` (11 features) | ✅ Done | slope, third ratios, perm-entropy, RMSSD, Poincaré SD1/SD2, pause fractions. |
+| `extract_v2()` + `build_v2_tables()` | ✅ Done | Merges 15 features onto the enhanced tables. |
+| Per-group ablation vs baseline | ✅ Done | 15-seed repeated grouped CV, plain LR. |
+| **Adopt backspace features into production** | ⚠️ Tried but rejected | Implemented and measured (0.842 vs 0.854 baseline) — **NOT adopted**; reduces accuracy at N = 85. |
+| **Adopt temporal-trend features into production** | ⚠️ Tried but rejected | Implemented and measured (0.830 vs 0.854) — **NOT adopted**; reduces accuracy at N = 85. |
+| **Adopt nonlinear-dynamics features into production** | ⚠️ Tried but rejected | Implemented and measured (0.847 vs 0.854) — **NOT adopted**; reduces accuracy at N = 85. |
+| **Adopt all 15 v2 features into production** | ⚠️ Tried but rejected | Implemented and measured (0.797 vs 0.854) — **NOT adopted**; overfits at N = 85. |
+| Digraph / hand-transition features | 🔲 Planned | Proposed in the review; not built in this module. |
+| Between-session variability features | 🔲 Planned | Proposed in the review; not built in this module. |
+| Re-test v2 features on a larger dataset | 🔲 Planned | Revisit if N grows to hundreds of subjects. |
 
-## Success criteria
+---
 
-- `cs1_features_v2.csv` and `cs2_features_v2.csv` exist with **all Phase-2
-  columns preserved** plus ≥ 20 new numeric columns.
-- Unit tests pass; no NaNs on non-degenerate sessions.
-- After Module 5.1 evaluation on v2, the **best model's 95% CI lower bound
-  strictly exceeds** the v1 lower bound (otherwise the gain is inside noise).
+## Results (plain Logistic Regression, 15-seed repeated grouped CV)
+
+| Feature set | AUC | Verdict |
+|---|---|---|
+| Enhanced features only (baseline) | **0.854 ± 0.020** | reference |
+| + backspace features only | 0.842 ± 0.027 | 🔻 worse |
+| + temporal-trend features only | 0.830 ± 0.023 | 🔻 worse |
+| + nonlinear-dynamics features only | 0.847 ± 0.019 | 🔻 worse |
+| + all 15 v2 features | 0.797 ± 0.026 | 🔻🔻 much worse |
+
+**Conclusion:** every addition lowered accuracy. The features are not "bad" —
+there just isn't enough data (85 subjects) to learn from more of them without
+overfitting. They may help once the dataset grows to hundreds of subjects.
+
+---
 
 ## Changelog
 
-- **2026-07-07** — Module scaffolded (PRD / HLD / DLD / TRACKER) alongside
-  `expert-review.md`. No code yet.
+- **2026-07-07** — Implemented all 15 v2 features (backspace, temporal-trend,
+  nonlinear-dynamics), merged them onto the enhanced tables, and ran the
+  per-group ablation.
+- **2026-07-07** — Recorded the negative result: every feature family lowered
+  AUC. Marked all v2 features ⚠️ *tried but rejected*. Decision: **do not merge
+  into the production pipeline at N = 85.**
+- **2026-07-07** — Documented the module (PRD, HLD, DLD, learning, test cases,
+  this tracker, CLAUDE onboarding) and added the fast unit test
+  `test-scripts/test_v2_features.py`.
