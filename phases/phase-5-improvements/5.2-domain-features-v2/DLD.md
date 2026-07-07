@@ -1,107 +1,136 @@
-# DLD — Detailed-Level Design
+# DLD — Domain Features v2
 
-**Domain Features v2**
-Module: *planned* `scripts/domain_features_v2.py`
-Status: 🔲 Not started
-
----
-
-## Planned functions
-
-### `load_raw_with_backspaces(file_path)`
-Wraps `nqDataLoader.loadDataFile()` with the filter mask
-`FLT_NO_MOUSE | FLT_NO_LONG_META` **only** — omits `FLT_NO_BACK`. Returns
-`(keys, hold_times, press_times, release_times, is_backspace_mask)`.
-
-### `temporal_trend_features(ht, ft) -> dict`
-For hold-time series `ht` and flight-time series `ft`:
-- `hold_slope`, `flight_slope`: `linregress(index, series).slope`
-- `hold_first_third_last_third_mean_ratio`, ..._std_ratio (same for flight)
-- Rolling CV at window sizes 30, 60, 120 → mean, std, and slope of CV. Skip
-  windows if `len(series) < window`.
-
-### `nonlinear_features(ht, ft) -> dict`
-- `dfa_hold`, `dfa_flight`: `nolds.dfa(series)` — fall back to `np.nan` and
-  `imputed_dfa=1` flag if `nolds` unavailable.
-- `mse_hold_scale_{1..5}`: SampEn at each scale (coarse-graining then SampEn).
-- `perm_entropy_hold` (order 3, delay 1).
-- `poincare_sd1_hold`, `poincare_sd2_hold`, `poincare_ratio_hold`.
-- `rmssd_hold`.
-- `lag1_acf_hold`, `lag1_acf_flight`.
-
-### `hand_transition_features(keys, press_times) -> dict`
-Iterate pairs `(keys[i-1], keys[i])`, assign each to a bucket via QWERTY
-finger map:
-- `same_hand_same_finger` (e.g. `q → a`, `p → semicolon`)
-- `same_hand_diff_finger`
-- `cross_hand`
-
-Return mean and CV of `press_times[i] - press_times[i-1]` per bucket, plus
-overall latency mean/CV.
-
-### `backspace_features(keys, press_times, is_backspace) -> dict`
-- `backspace_rate = sum(is_backspace) / len(keys)`
-- `mean_correction_latency = mean(press_time[bs_i] - press_time[bs_i - 1])`
-- `mean_resume_latency = mean(press_time[next_content_i] - press_time[bs_i])`
-- `backspace_burst_count = number of runs of ≥ 2 consecutive backspaces`
-
-### `extended_pause_features(flight) -> dict`
-- `pause_frac_gt1s`, `pause_frac_gt2s`, `pause_frac_gt3s`
-- Bursts (segments between pauses > 1 s): `n_bursts`, `mean_burst_length_keys`,
-  `mean_burst_duration`, `burst_length_cv`.
-
-### `between_session_features(session_df) -> DataFrame`
-Post-merge step. Group by `pID`; compute per-subject std of `mean_hold`,
-`hold_mean_asymmetry`, `cv_hold`, `pause_ratio`. Broadcast back to each session.
-Single-session subjects: fill with cohort median. Add
-`has_repeat_session ∈ {0, 1}`.
-
-### `extract_v2(file_path) -> dict`
-Composes the six extractor functions above into one feature dictionary per
-session. Handles degenerate sessions (< 5 keystrokes → return `None`).
-
-### `build(existing_csv, raw_dir, out_csv)`
-Same shape as Phase 2's `enhanced_features.build`: load existing v1 CSV, run
-`extract_v2` on all raw files, merge on `filename`, then apply
-`between_session_features`, then write out.
+**Detailed-Level Design**
+Module: `5.2-domain-features-v2` · Code: `scripts/phase5_experiments.py`
 
 ---
 
-## Main block
+A **Detailed-Level Design** is the zoomed-in blueprint: the exact functions, what
+goes in, what comes out, and — in the **Pseudo Logic** section — the algorithm
+written as plain numbered steps you could follow with a pencil.
 
-1. `os.makedirs("data/processed", exist_ok=True)`
-2. `build("data/processed/cs1_enhanced_features.csv", "…/MIT-CS1PD/…", "data/processed/cs1_features_v2.csv")`
-3. `build("data/processed/cs2_enhanced_features.csv", "…/MIT-CS2PD/…", "data/processed/cs2_features_v2.csv")`
+Every function below lives in `scripts/phase5_experiments.py`.
+
+---
+
+## The 15 v2 features (the full list)
+
+| # | Feature | Family | Plain meaning |
+|---|---|---|---|
+| 1 | `hold_slope` | temporal-trend | Are your key-hold times drifting up (slowing) across the session? |
+| 2 | `hold_third_ratio` | temporal-trend | Mean hold in the last third ÷ mean hold in the first third. |
+| 3 | `hold_third_std_ratio` | temporal-trend | Same idea for the *spread* (std) instead of the mean. |
+| 4 | `pause_frac_1s` | temporal-trend | Fraction of gaps between keys longer than 1 second. |
+| 5 | `pause_frac_2s` | temporal-trend | Fraction of gaps longer than 2 seconds. |
+| 6 | `pause_frac_3s` | temporal-trend | Fraction of gaps longer than 3 seconds. |
+| 7 | `hold_perm_entropy` | nonlinear | How unpredictable the up-and-down *pattern* of hold times is. |
+| 8 | `hold_rmssd` | nonlinear | Typical size of the jump from one hold time to the next. |
+| 9 | `hold_sd1` | nonlinear | Short-term (beat-to-beat) variability of hold times. |
+| 10 | `hold_sd2` | nonlinear | Long-term (overall) variability of hold times. |
+| 11 | `hold_sd_ratio` | nonlinear | `sd1 / sd2` — balance of short-term vs long-term wobble. |
+| 12 | `backspace_rate` | backspace | Backspaces ÷ total keys. |
+| 13 | `mean_correction_latency` | backspace | Average time from the previous key to the backspace. |
+| 14 | `mean_resume_latency` | backspace | Average time from a backspace to the next key. |
+| 15 | `backspace_burst_count` | backspace | How many runs of ≥ 2 backspaces in a row. |
+
+---
+
+## Functions
+
+### `_raw_rows(file_path) → list[(key, hold, press)]`
+Opens one raw CSV and reads every row **without** dropping backspaces (the normal
+loader drops them). Keeps only sane rows (`0 ≤ hold < 5` seconds, `press > 0`),
+then sorts by press time so keystrokes are in the order they were typed.
+- **In:** path to one raw session file.
+- **Out:** list of `(key_name, hold_time, press_time)` tuples in time order.
+
+### `backspace_features(rows) → dict` (4 features)
+Given the rows from `_raw_rows`, finds every `"BackSpace"` key and computes the
+four error-correction numbers. Returns safe zeros if the file is empty.
+- **In:** the list of `(key, hold, press)` tuples.
+- **Out:** `{backspace_rate, mean_correction_latency, mean_resume_latency,
+  backspace_burst_count}`.
+
+### `permutation_entropy(x, order=3, delay=1) → float`
+Measures how unpredictable the *shape* of a sequence is, scaled to `[0, 1]`. It
+slides a small window (default 3 samples) along the array, records the *rank
+order* inside each window (e.g. "low-high-middle"), counts how often each ordering
+appears, and returns the normalised entropy of those counts. A flat or perfectly
+increasing signal → near 0; a jumbled signal → near 1.
+- **In:** a 1-D array (here, hold times).
+- **Out:** a single float in `[0, 1]`.
+
+### `temporal_nonlinear_features(hold, press) → dict` (11 features)
+Computes the temporal-trend + nonlinear + pause features from the hold-time array
+and press-time array:
+- **Trend:** `hold_slope` (line fitted through hold-vs-index),
+  `hold_third_ratio`, `hold_third_std_ratio`.
+- **Nonlinear:** `hold_perm_entropy` (calls `permutation_entropy`),
+  `hold_rmssd`, `hold_sd1`, `hold_sd2`, `hold_sd_ratio` (the Poincaré numbers).
+- **Pauses:** `pause_frac_1s`, `pause_frac_2s`, `pause_frac_3s` (from the gaps
+  between successive press times).
+- **In:** `hold` (array of hold times), `press` (array of press times).
+- **Out:** dict of the 11 features. Guards small/degenerate inputs so no `NaN`.
+
+### `extract_v2(file_path) → dict | None`
+Ties it together for **one** session file: gets the normally-filtered hold/press
+arrays via `nqDataLoader`, and if there are at least 5 keystrokes, combines
+`temporal_nonlinear_features(...)` and `backspace_features(_raw_rows(...))` into
+one dict of 15 features plus the `filename`. Returns `None` for tiny/empty files.
+
+### `build_v2_tables() → {"CS1": df, "CS2": df}`
+Loops over both cohorts. For each, reads the existing enhanced-feature CSV, runs
+`extract_v2` on every raw file, and **merges** the 15 new columns onto the
+enhanced table by `filename`. Adds a `cohort` label. This is the table the
+ablation runs on.
+
+> The evaluation functions (`repeated_cv`, `oof_probabilities`, `bootstrap_ci`,
+> `report`, etc.) are shared with Phase 5.1 and documented there; this module only
+> adds the *features* and calls that machinery.
 
 ---
 
 ## Pseudo Logic
 
-1. For each raw keystroke file:
-   1. Load with mouse and long-meta filtered out but **backspaces kept**.
-   2. Split into `content` and `backspace` events using the mask.
-   3. On the content-only series, compute:
-      - temporal trend features
-      - non-linear features
-      - hand-transition-bucket features
-      - extended pause / burst features
-   4. On the backspace-aware full stream, compute error features.
-   5. Combine into a single dict; keep `filename`.
-2. Merge new dict rows onto the existing Phase-2 enhanced CSV by `filename`.
-3. Broadcast between-session variability per subject; impute for singletons.
-4. Save `cs*_features_v2.csv`.
+Plain-English steps for the whole module, start to finish:
 
----
-
-## Data & correctness rules (do not break)
-
-1. **Backspaces must be extracted before filtering.** Do not reuse
-   `getDataFiltHelper` directly for error features — it drops them.
-2. **Session order matters** for temporal features. Sort by `press_time`
-   before computing slopes and rolling windows.
-3. **Degenerate sessions (< 5 valid keystrokes) return None** — do not emit
-   NaN-only rows that break downstream evaluators.
-4. **All new features must be scalar per session.** Rolling stats are
-   summarised, never emitted as sequences.
-5. **Between-session features do not leak label information.** They aggregate
-   *features* across a subject's sessions, not labels.
+1. **Find the raw files.** For cohort CS1 and cohort CS2, list every raw
+   keystroke CSV.
+2. **For each file, read it twice:**
+   1. Once the *normal* way (backspaces removed) → get the hold-time and
+      press-time arrays.
+   2. Once the *raw* way (`_raw_rows`, backspaces kept) → get the ordered list of
+      keys and their times.
+3. **Skip tiny files.** If fewer than 5 keystrokes survived, throw the file out
+   (too little to learn from).
+4. **Compute the temporal + nonlinear + pause features** from the hold/press
+   arrays:
+   - Fit a straight line through (hold time vs keystroke number); its steepness is
+     `hold_slope`.
+   - Split the session into thirds; divide last-third mean by first-third mean →
+     `hold_third_ratio` (and the same for the spread).
+   - Slide a 3-wide window along the hold times, note the rank-order in each
+     window, and compute how mixed-up those orderings are → `hold_perm_entropy`.
+   - Take the jumps between neighbouring hold times → `hold_rmssd`, and the
+     Poincaré spread numbers `hold_sd1`, `hold_sd2`, `hold_sd_ratio`.
+   - Look at the gaps between key presses; what fraction exceed 1 s, 2 s, 3 s →
+     the three `pause_frac_*` numbers.
+5. **Compute the backspace features** from the raw key list:
+   - Count backspaces ÷ total keys → `backspace_rate`.
+   - For each backspace: time since the previous key → correction latency; time to
+     the next key → resume latency; average each.
+   - Count the runs of ≥ 2 backspaces in a row → `backspace_burst_count`.
+6. **Bundle** all 15 numbers with the file name into one row.
+7. **Merge** every row onto the existing enhanced feature table (match by file
+   name). Now each session has the old features *plus* the 15 new ones.
+8. **Collapse to one row per person** by averaging that person's sessions
+   (85 people total).
+9. **Run the fair contest (ablation).** Score the model with:
+   - only the old (enhanced) features → the baseline;
+   - old + backspace family;
+   - old + temporal-trend family;
+   - old + nonlinear family;
+   - old + all 15.
+   Each score is an AUC averaged over 15 different random fold shufflings.
+10. **Compare and record the verdict.** Every addition lowered the AUC, so we
+    report "rejected at N = 85" and change nothing in production.

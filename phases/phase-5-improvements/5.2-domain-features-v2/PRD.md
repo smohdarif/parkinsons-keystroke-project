@@ -1,99 +1,124 @@
 # PRD — Domain Features v2
 
 **Product Requirements Document**
-Module: *planned* `scripts/domain_features_v2.py`
-Status: 🔲 Not started
+Module: `5.2-domain-features-v2`
+Code: `scripts/phase5_experiments.py`
+Status: ⚠️ **Implemented, measured, and honestly rejected** (see Result)
 
 ---
 
 ## What is this, in one sentence?
 
-Add a second wave of Parkinson's-specific keystroke features — the temporal,
-digraph, error-rate, and non-linear-dynamics features that the current pipeline
-is missing — so the model can pick up signals the flat statistical summaries in
-Phase 2 cannot see.
+We invented 15 new Parkinson's-specific "features" (numbers that describe typing)
+that the current model does not use, added them to the model, measured whether
+they helped — and found that **they made the model slightly worse**, so we did
+**not** keep them.
+
+> **Read this first.** This module is a *negative result*. That is not a failure —
+> it is the whole point. A good scientist writes down what *didn't* work just as
+> carefully as what did, so nobody wastes time trying it again and everybody
+> learns *why* it didn't work. This document is written to be proud of.
 
 ---
 
-## The Problem
+## The hypothesis (what we believed before we ran it)
 
-Phase 2 gave us 18 new features (asymmetry, real sample entropy, pause stats,
-CV of hold/flight, skew/kurtosis). Those are strong on **static aggregate
-statistics** but miss the two categories of signal PD neurologists actually
-target:
+Neurologists say Parkinson's disease (PD) shows up in **how movement changes over
+time**, not just in an average. Our current model only looks at averages and
+spreads (e.g. "on average this person holds keys down for 0.12 seconds"). So we
+believed that adding features which capture the *dynamics* of typing would let the
+model see signals it currently misses, and push the **AUC** up.
 
-1. **Within-session temporal evolution.** Bradykinesia and rigidity express
-   themselves as **progressive slowing and increasing variability during a
-   session**. The current feature set has no trend, slope, or fatigue features.
-2. **Micro-motor coordination.** PD alters same-hand-same-finger transitions
-   and error-correction dynamics. The pipeline currently filters backspaces
-   out (`FLT_NO_BACK` in `nqDataLoader`), so error-rate features are literally
-   discarded before feature extraction runs.
+> **AUC** ("Area Under the Curve") is our headline score. Think of it as: *pick one
+> real PD patient and one healthy person at random — what is the chance the model
+> gives the patient the higher risk score?* 1.0 is perfect, 0.5 is a coin-flip.
+> Our current honest score is **AUC ≈ 0.854**.
 
-Two smaller gaps also remain: non-linear dynamics (DFA, MSE, permutation
-entropy, Poincaré SD1/SD2, RMSSD) are not computed; and between-session
-variability across a subject's repeat sessions is thrown away by the
-`groupby("pID").mean()` aggregation.
+We proposed three families of new features:
+
+1. **Backspace / error-correction features** — how often you delete and how long
+   you take to notice and fix a mistake. (PD affects error-correction.)
+2. **Within-session temporal-trend features** — do you *slow down* as the session
+   goes on? (Slowing down is called **bradykinesia**, a core PD sign.)
+3. **Nonlinear-dynamics features** — the "texture" and rhythm-of-the-rhythm of
+   your typing, borrowed from how doctors analyse heartbeat variability.
+
+**Hypothesis (H1):** adding any of these families raises AUC above the 0.854
+baseline.
 
 ---
 
 ## Requirements (numbered)
 
-- **R1 — Within-session temporal features.** For hold-time and flight-time
-  series: linear slope over the session, first-third vs last-third mean/std
-  ratio, rolling-window CV at window sizes 30/60/120 keys (mean, std, slope).
-- **R2 — Long-range dependence (DFA).** Compute the DFA exponent α on hold and
-  flight series (`nolds.dfa` or equivalent).
-- **R3 — Multiscale entropy (MSE).** Compute SampEn at scales 1–5 on hold.
-- **R4 — Digraph / hand-transition timing.** Aggregate press-to-press latency
-  into 4–6 hand-transition-type buckets: `same_hand_same_finger`,
-  `same_hand_diff_finger`, `cross_hand`, plus overall means and CVs.
-- **R5 — Backspace / error features.** Extract **before** `FLT_NO_BACK`
-  filtering: `backspace_rate`, `mean_correction_latency`,
-  `mean_resume_latency`, `backspace_burst_count`.
-- **R6 — Extended pause structure.** Fractions of flight > 1 s / 2 s / 3 s;
-  burst statistics — `n_bursts`, `mean_burst_length_keys`,
-  `mean_burst_duration`, `burst_length_cv`.
-- **R7 — Non-linear dynamics.** Poincaré SD1, SD2, SD1/SD2 on hold; RMSSD on
-  hold; permutation entropy (order 3, delay 1); lag-1 autocorrelation of hold
-  and flight.
-- **R8 — Between-session variability.** For subjects with ≥ 2 sessions, add
-  `hold_mean_intersession_std`, `hold_asym_intersession_std`,
-  `has_repeat_session`. Impute cohort median for single-session subjects.
-- **R9 — Merge cleanly.** Append to the existing enhanced CSVs to produce
-  `cs1_features_v2.csv` and `cs2_features_v2.csv` — preserving all Phase 2
-  columns so the Phase 5.1 evaluator can compare v1 vs v2 apples-to-apples.
+- **R1 — Compute backspace features.** Re-read the raw typing files *without* the
+  usual filter that throws away backspaces, and compute: `backspace_rate`,
+  `mean_correction_latency`, `mean_resume_latency`, `backspace_burst_count`.
+- **R2 — Compute temporal-trend features.** For the hold-time series: `hold_slope`
+  (are hold times rising over the session?), `hold_third_ratio` and
+  `hold_third_std_ratio` (last third vs first third), plus pause fractions at
+  1 s / 2 s / 3 s thresholds.
+- **R3 — Compute nonlinear-dynamics features.** `hold_perm_entropy`,
+  `hold_rmssd`, `hold_sd1`, `hold_sd2`, `hold_sd_ratio`.
+- **R4 — Merge, don't replace.** Attach all 15 new features onto the existing
+  *enhanced* feature table so we can compare old-vs-new fairly (apples to apples).
+- **R5 — Ablation study.** Measure the model **once per feature family added on
+  its own**, and once with **all 15 together**, versus the baseline. (An
+  *ablation* means adding/removing one piece at a time to see what each piece
+  does.)
+- **R6 — Measure honestly.** Use the same rigorous evaluation as Phase 5.1
+  (15-seed repeated grouped cross-validation), and report the result *whatever it
+  is* — good or bad.
 
 ---
 
 ## In Scope
 
-- Reading raw keystroke CSVs with a *modified* `nqDataLoader` call that keeps
-  backspaces for error features (but still filters mouse / long meta).
-- Adding ~20–25 new numeric columns to the enhanced feature tables.
-- A small unit-test suite: shape check, no-NaN on non-degenerate sessions,
-  monotonicity checks (e.g. `pause_frac_gt3s ≤ pause_frac_gt2s ≤ pause_frac_gt1s`).
+- Writing the feature-computing functions and the ablation harness inside
+  `scripts/phase5_experiments.py`.
+- Confirming the raw data actually *contains* backspaces (so the feature is even
+  computable).
+- Reporting the honest verdict.
 
 ## Out of Scope
 
-- Model training or evaluation (that is Phase 5.1's job on the v2 tables).
-- Per-key or per-bigram raw features (too high-dimensional for N = 85; use the
-  hand-transition buckets instead).
-- Any features that require external metadata (age, sex, handedness) — the MIT
-  GT does not include them.
+- Digraph / bigram / hand-transition features (proposed in the review, not built
+  here).
+- Between-session variability features.
+- Changing the production pipeline. Because the result was negative, **nothing
+  from this module is merged into the real model.**
 
 ---
 
 ## Definition of Done
 
-One command — `python3 scripts/domain_features_v2.py` — from the project root:
+Done means we can *honestly answer one question*: **do these features help at our
+current dataset size?** Not "did they help" (we hoped), but "we measured it and we
+know." Done specifically means:
 
-1. Reads raw MIT keystrokes for CS1 and CS2.
-2. Produces `data/processed/cs1_features_v2.csv` and `cs2_features_v2.csv`
-   with all Phase 2 columns **plus** the R1–R8 additions.
-3. Passes the unit-test suite in `test-scripts/test_features_v2.py`.
+1. All 15 features compute without crashing on real raw files.
+2. The ablation runs and prints a baseline number and one number per feature
+   family and one number for all-together.
+3. The verdict is written down plainly, with numbers, in `TRACKER.md` and
+   `learning.md`.
 
-**Expected downstream impact** (measured by Module 5.1 on the v2 tables):
-subject-level LR AUC lifts from **0.88 → 0.90–0.93** with the 95% CI's lower
-bound moving up correspondingly. Any lift smaller than the current CI half-width
-(~0.05) will not be claimed as a real gain.
+---
+
+## Result (the honest verdict)
+
+We ran it. Every single addition **lowered** the score. Using plain Logistic
+Regression with 15-seed repeated grouped cross-validation:
+
+| What we fed the model | AUC | vs baseline |
+|---|---|---|
+| Enhanced features only (**baseline**) | **0.854 ± 0.020** | — |
+| + backspace features only | 0.842 ± 0.027 | 🔻 worse |
+| + temporal-trend features only | 0.830 ± 0.023 | 🔻 worse |
+| + nonlinear-dynamics features only | 0.847 ± 0.019 | 🔻 worse |
+| + **all 15** v2 features | 0.797 ± 0.026 | 🔻🔻 much worse |
+
+**Conclusion.** The features are **not bad ideas** — they are grounded in real PD
+research. The problem is **too little data**: with only **85 subjects**, the model
+already has more knobs (34 features) than it can safely learn. Adding 15 more
+knobs made it **overfit** — memorise the 85 people instead of learning the general
+pattern. These features may well help once the dataset grows to *hundreds* of
+subjects. See `learning.md` for the "memorising vs understanding" explanation.
