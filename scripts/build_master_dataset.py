@@ -10,21 +10,29 @@ def calculate_cv(arr):
     return np.std(arr) / np.mean(arr) if np.mean(arr) != 0 else 0
 
 def sample_entropy(arr, m=2, r=0.2):
-    # Simplified Sample Entropy calculation
+    # Real Sample Entropy (SampEn): quantifies signal irregularity.
+    # Higher value = less regular / less predictable typing rhythm.
+    arr = np.asarray(arr, dtype=float)
     n = len(arr)
-    if n < m + 1: return 0
+    if n < m + 2:
+        return 0.0
+    tol = r * np.std(arr)
+    if tol == 0:
+        return 0.0
 
-    def _count(a, b, m, r):
+    def _phi(mm):
+        templates = np.array([arr[i:i + mm] for i in range(n - mm + 1)])
         count = 0
-        for i in range(len(a) - m + 1):
-            for j in range(len(b) - m + 1):
-                if np.max(np.abs(a[i:i+m] - b[j:j+m])) < r * np.std(a):
-                    count += 1
+        for i in range(len(templates)):
+            dist = np.max(np.abs(templates - templates[i]), axis=1)
+            count += np.sum(dist <= tol) - 1  # exclude the self-match
         return count
 
-    # This is a placeholder; for real-world use, this needs vectorization
-    # For now, let's just return a simpler measure to avoid performance issues
-    return np.std(arr) # Placeholder
+    b = _phi(m)
+    a = _phi(m + 1)
+    if a == 0 or b == 0:
+        return 0.0
+    return float(-np.log(a / b))
 
 def extract_features(file_path):
     try:

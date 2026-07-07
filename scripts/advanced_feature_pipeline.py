@@ -50,8 +50,10 @@ def extract_features(file_path):
     # Actually, the provided nqDataLoader filters backspaces.
     # Let's count them before filtering.
 
-    # Placeholder for now - complex to implement without refactoring NQDataLoader completely.
-    # Focus on other features first.
+    # Backspace counting would require re-parsing before the loader filters
+    # them out; left out here rather than faked. The features above are real.
+    features['file'] = os.path.basename(file_path)
+    return features   # <-- was missing: the function computed features but never returned them
 
 # --- Orchestration ---
 def process_directory(data_dir, output_file, gt_file):
