@@ -4,7 +4,22 @@
       "Bash(python *)",
       "Bash(pip list *)",
       "Bash(pip install *)",
-      "PowerShell(python scripts/run_robust_ensemble.py)"
+      "PowerShell(python scripts/run_robust_ensemble.py)",
+      "Bash(python3 -c ' *)",
+      "Bash(python3 enhanced_features.py)",
+      "Bash(python3 scripts/enhanced_features.py)",
+      "Bash(python3 scripts/run_baselines.py)",
+      "Bash(python3 -c \"import xgboost; print\\('xgboost', xgboost.__version__\\)\")",
+      "Bash(python3 -c \"import xgboost; print\\('ok', xgboost.__version__\\)\")",
+      "Bash(python3 scripts/synthetic_data.py)",
+      "Bash(python3 \"phases/phase-1-data-loading/1.1-raw-keystroke-loader/test-scripts/test_loader.py\")",
+      "Bash(python3 phases/phase-0-setup/0.1-environment-and-data/test-scripts/verify_setup.py)",
+      "Bash(echo \"EXIT=$?\")",
+      "Bash(python3 phases/phase-2-feature-engineering/2.1-enhanced-features/test-scripts/test_features.py)",
+      "Bash(python3 *)",
+      "Bash(git checkout *)",
+      "Bash(git rm *)",
+      "Bash(git add *)"
     ]
   }
 }
